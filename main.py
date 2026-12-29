@@ -2,6 +2,7 @@
 import os
 import tempfile
 import asyncio
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -31,25 +32,40 @@ async def health():
     return {"ok": True}
 
 
+def validate_instagram_url(url):
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+
+    if host not in ("instagram.com", "www.instagram.com"):
+        return False
+
+    path = parsed.path.strip("/")
+
+    return bool(
+        re.match(r"^reel/[A-Za-z0-9_-]+/?$", path)
+        or re.match(r"^stories/[A-Za-z0-9._]+/\d+/?$", path)
+    )
+
+
 def download_instagram(url, folder):
     options = {
         "outtmpl": f"{folder}/%(title).80s-%(id)s.%(ext)s",
         "format": "best[ext=mp4]/best",
         "quiet": True,
         "no_warnings": True,
-        "ignoreerrors": True,
-        "noplaylist": False,
+        "noplaylist": True,
+        "ignoreerrors": False,
     }
 
     with yt_dlp.YoutubeDL(options) as ydl:
-        info = ydl.extract_info(url, download=True)
-
-    return info
+        ydl.extract_info(url, download=True)
 
 
 async def send_files(chat_id, folder):
-    files = list(Path(folder).glob("*"))
-    files = [f for f in files if f.is_file()]
+    files = [
+        f for f in Path(folder).glob("*")
+        if f.is_file()
+    ]
 
     if not files:
         raise RuntimeError("No downloadable files found")
@@ -71,6 +87,7 @@ async def send_files(chat_id, folder):
                 )
 
             result = response.json()
+
             if result.get("ok"):
                 sent += 1
 
@@ -88,14 +105,18 @@ async def download(
     if not BOT_TOKEN:
         raise HTTPException(status_code=500, detail="Bot token is missing")
 
-    host = urlparse(request.url).hostname or ""
-    if host.lower() not in ("instagram.com", "www.instagram.com", "instagr.am"):
-        raise HTTPException(status_code=400, detail="Instagram links only")
+    if not validate_instagram_url(request.url):
+        raise HTTPException(
+            status_code=400,
+            detail="Only Instagram Reels and Stories are supported."
+        )
 
     with tempfile.TemporaryDirectory() as folder:
         try:
             await asyncio.to_thread(
-                download_instagram, request.url, folder
+                download_instagram,
+                request.url,
+                folder
             )
 
             sent = await send_files(request.chat_id, folder)
